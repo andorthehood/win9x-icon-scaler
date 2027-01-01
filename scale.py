@@ -2,6 +2,7 @@
 """Scale icons using the Windows 95 and 98 Explorer sampling rules."""
 
 import argparse
+from io import BytesIO
 from pathlib import Path
 
 from PIL import Image
@@ -18,13 +19,22 @@ def load_frames(path):
                 side: image.ico.getimage((side, side)).convert("RGBA")
                 for side in CONVERSIONS if (side, side) in image.ico.sizes()
             }
-        elif image.size in ((32, 32), (48, 48)):
+        elif image.width == image.height and image.width in CONVERSIONS:
             frames = {image.width: image.convert("RGBA")}
         else:
             frames = {}
         if not frames:
             raise ValueError("Expected a 32×32 or 48×48 source.")
         return frames
+
+
+def sources_for_outputs(frames):
+    """Choose the smallest eligible source frame for each output size."""
+    sources = {}
+    for side in sorted(frames):
+        for size in CONVERSIONS[side]:
+            sources.setdefault(size, frames[side])
+    return sources
 
 
 def interpolate(a, b, c, d, fx, fy):
@@ -92,10 +102,11 @@ def scale(image, size, alpha_cutoff=128, windows="95"):
     return result
 
 
-def save(image, target):
-    if target.suffix.lower() == ".png":
-        image.save(target)
-        return
+def encode(image, suffix):
+    output = BytesIO()
+    if suffix == ".png":
+        image.save(output, format="PNG")
+        return output.getvalue()
     colors = list(dict.fromkeys(image.getdata()))
     if len(colors) > 256:
         raise ValueError("Too many colors for a lossless GIF. Use PNG.")
@@ -106,7 +117,8 @@ def save(image, target):
     options = {}
     if (0, 0, 0, 0) in indices:
         options["transparency"] = indices[(0, 0, 0, 0)]
-    indexed.save(target, optimize=False, **options)
+    indexed.save(output, format="GIF", optimize=False, **options)
+    return output.getvalue()
 
 
 def main():
@@ -125,19 +137,26 @@ def main():
     if not 1 <= args.alpha_cutoff <= 255:
         parser.error("--alpha-cutoff must be between 1 and 255.")
     try:
-        frames = load_frames(args.source)
-        sizes = CONVERSIONS[max(frames)]
+        sources = sources_for_outputs(load_frames(args.source))
+        sizes = sorted(sources)
         if args.size != "all":
-            sizes = (int(args.size) if args.size else sizes[-1],)
-        targets = [args.output.with_name(f"{args.output.stem}_{size}{args.output.suffix}")
-                   for size in sizes] if args.size == "all" else [args.output]
-        if any(target.resolve() == args.source.resolve() for target in targets):
-            parser.error("Choose a separate output file.")
-        for size, target in zip(sizes, targets):
-            source = frames[min(frames)] if size == 16 else frames[max(frames)]
-            image = scale(source, size, args.alpha_cutoff, args.windows)
-            save(image, target)
-            print(f"{target} ({image.width}×{image.height})")
+            size = int(args.size) if args.size else sizes[-1]
+            if size not in sources:
+                parser.error(f"No source frame for {size}×{size} output.")
+            sizes = [size]
+        # A later GIF can exceed the palette limit even if the first fits.
+        outputs = []
+        for size in sizes:
+            target = args.output
+            if args.size == "all":
+                target = target.with_name(f"{target.stem}_{size}{target.suffix}")
+            if target.resolve() == args.source.resolve():
+                parser.error("Choose a separate output file.")
+            image = scale(sources[size], size, args.alpha_cutoff, args.windows)
+            outputs.append((target, size, encode(image, target.suffix.lower())))
+        for target, size, data in outputs:
+            target.write_bytes(data)
+            print(f"{target} ({size}×{size})")
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 
