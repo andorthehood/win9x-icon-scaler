@@ -83,6 +83,36 @@ class CommandTests(unittest.TestCase):
             with Image.open(target) as actual, Image.open(FIXTURES / "95/32/airplane.png") as expected:
                 self.assertEqual(actual.convert("RGBA").tobytes(), expected.tobytes())
 
+    def test_all_gifs_validate_before_writing(self):
+        # noise48 fits the GIF palette at 16×16 but exceeds it at 32×32.
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "result.gif"
+            small = Path(folder) / "result_16.gif"
+            for existing in (False, True):
+                with self.subTest(existing=existing):
+                    if existing:
+                        small.write_bytes(b"previous output")
+                    result = subprocess.run(
+                        [sys.executable, ROOT / "scale.py", SOURCES / "noise48.png",
+                         target, "--size", "all"], capture_output=True
+                    )
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(b"Too many colors", result.stderr)
+                    self.assertFalse((Path(folder) / "result_32.gif").exists())
+                    if existing:
+                        self.assertEqual(small.read_bytes(), b"previous output")
+                    else:
+                        self.assertFalse(small.exists())
+
+    def test_all_with_only_32px_source(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "result.png"
+            self.run_cli(SOURCES / "noise32.png", target, "--size", "all", "--windows", "98")
+            self.assertEqual(list(Path(folder).iterdir()), [Path(folder) / "result_16.png"])
+            with Image.open(Path(folder) / "result_16.png") as actual:
+                with Image.open(FIXTURES / "98/16/noise32.png") as expected:
+                    self.assertEqual(actual.tobytes(), expected.tobytes())
+
     def test_alpha_cutoff(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / "input.png"
